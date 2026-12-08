@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bili-Cleaner · Edge Federated Node</title>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #0b111d;
+      color: #e2e8f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      padding: 24px;
+    }
+    .card {
+      max-width: 560px;
+      width: 100%;
+      background: #0f172a;
+      border: 1px solid rgba(34, 211, 238, 0.35);
+      border-radius: 12px;
+      padding: 24px;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+    }
+    h1 { margin: 0 0 8px; color: #22d3ee; font-size: 20px; }
+    p { margin: 0 0 16px; color: #94a3b8; font-size: 13px; line-height: 1.6; }
+    code { color: #38bdf8; }
+    pre {
+      background: #0b111d;
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 12px;
+      overflow-x: auto;
+      color: #cbd5e1;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Bili-Cleaner · Edge Federated Node</h1>
+    <p>Federated video segment node running on Cloudflare Workers (256 Edge Shards + D1 Overlay). Configure this origin in the Bili-Cleaner extension under <code>Options -> Advanced</code>. Privacy policy: <a href="/privacy" style="color:#38bdf8">/privacy</a>.</p>
+    <pre id="stats">Loading /health ...</pre>
+  </div>
+  <script>
+    fetch("/health")
+      .then((r) => r.json())
+      .then((d) => { document.getElementById("stats").textContent = JSON.stringify(d, null, 2); })
+      .catch((e) => { document.getElementById("stats").textContent = "Error: " + e.message; });
+  </script>
+</body>
+</html>

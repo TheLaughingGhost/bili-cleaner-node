@@ -1,0 +1,25 @@
+{
+  "name": "bili-cleaner-node",
+  "version": "1.0.0",
+  "description": "Federated Go + SQLite WAL, Cloudflare Workers + D1, and Node.js video segment node powering Bili-Cleaner.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test tests/test.mjs tests/worker.test.mjs",
+    "go:test": "go test -race -v ./...",
+    "go:build": "CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o dist/bili-cleaner-node ./cmd/bili-cleaner-node",
+    "go:run": "go run ./cmd/bili-cleaner-node serve",
+    "go:import": "go run ./cmd/bili-cleaner-node import",
+    "go:shards": "go run ./cmd/bili-cleaner-node shards",
+    "server": "node server/server.mjs",
+    "import": "python3 scripts/import-archive.py",
+    "cf:shards": "python3 cloudflare/scripts/build-shards.py",
+    "cf:deploy": "node cloudflare/scripts/deploy.mjs",
+    "store:assets": "python3 scripts/generate-store-assets.py",
+    "cws:publish": "node scripts/publish-cws-v2.mjs",
+    "pack": "node scripts/pack.mjs",
+    "icons": "python3 scripts/generate-icons.py"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

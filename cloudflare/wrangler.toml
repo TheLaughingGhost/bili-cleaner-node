@@ -1,0 +1,17 @@
+name = "bili-cleaner"
+main = "src/worker.js"
+compatibility_date = "2026-01-01"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = ["/health", "/api/*"]
+
+[vars]
+NODE_NAME = "bili-cleaner-cf-node"
+VOTER_SALT = "laughing-ghost-cf-salt-v1"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "laughing-ghost-skip-db"
+database_id = "90c6eb4d-2e3f-41f2-b7d2-d8c593051f22"

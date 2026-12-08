@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy - Bili-Cleaner</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 36px 20px;
+      background: #0b111d;
+      color: #e2e8f0;
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      line-height: 1.65;
+    }
+    main {
+      max-width: 720px;
+      margin: 0 auto;
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      border-radius: 12px;
+      padding: 28px 32px;
+    }
+    h1 { margin-top: 0; color: #22d3ee; font-size: 22px; }
+    h2 { color: #f8fafc; font-size: 16px; margin-top: 22px; }
+    p, li { color: #cbd5e1; font-size: 14px; }
+    code { color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Privacy Policy - Bili-Cleaner</h1>
+    <p><strong>Effective Date:</strong> December 8, 2026</p>
+
+    <h2>1. Data Stored Locally</h2>
+    <p>Your video skip category rules, UI cleaner toggles, custom regex block patterns, frame-stepper FPS, and configured federated node URLs are stored in your browser via <code>chrome.storage.sync</code> and <code>chrome.storage.local</code>. No data is sent to any server unless you use the video segment skipper with a federated node enabled.</p>
+
+    <h2>2. Network Requests</h2>
+    <p>When you open a supported Bilibili video page with a federated node enabled, the extension queries timestamp segments using a privacy-preserving 4-character SHA-256 hash prefix of the video's public BV ID (k-anonymity lookup). If you submit a new segment or vote, only the public video ID, timestamp range, category, and anonymous random user ID are sent.</p>
+
+    <h2>3. UI Cleaner &amp; Content Filtering</h2>
+    <p>All CSS UI cleaners, comment/status/video regex filters, and frame-by-frame player controls run 100% locally in your browser. Browsing history, page contents, and comments are never transmitted off your device.</p>
+
+    <h2>4. Vote Deduplication &amp; Zero Tracking</h2>
+    <p>Federated nodes deduplicate votes using a one-way salted SHA-256 hash; raw IP addresses are not stored in the segment database. No account sign-in, cookies, analytics SDKs, or ad trackers are used.</p>
+  </main>
+</body>
+</html>

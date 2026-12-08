@@ -1,0 +1,87 @@
+name: Autonomous Daily Archive Sync & Health Check
+
+on:
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: archive-sync-bili-cleaner-node
+  cancel-in-progress: true
+
+jobs:
+  sync-and-verify:
+    name: Check Archive Snapshot, Test & Deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Resolve latest bakapiano/bsbsb-database-archive snapshot
+        id: archive
+        run: |
+          LATEST_JSON=$(curl -fsSL "https://api.github.com/repos/bakapiano/bsbsb-database-archive/releases/latest")
+          TAG=$(echo "$LATEST_JSON" | jq -r '.tag_name')
+          ZIP_URL=$(echo "$LATEST_JSON" | jq -r '.assets[] | select(.name == "database.zip") | .browser_download_url' | head -n 1)
+          if [ -z "$ZIP_URL" ] || [ "$ZIP_URL" = "null" ]; then
+            TAG="v2026-11-22"
+            ZIP_URL="https://github.com/bakapiano/bsbsb-database-archive/releases/download/v2026-11-22/database.zip"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "url=$ZIP_URL" >> "$GITHUB_OUTPUT"
+          echo "Resolved archive snapshot: $TAG ($ZIP_URL)"
+
+      - name: Cache database archive snapshot
+        id: cache-archive
+        uses: actions/cache@v6
+        with:
+          path: server/data/archive/database.zip
+          key: bsbsb-archive-${{ steps.archive.outputs.tag }}
+
+      - name: Download database archive snapshot
+        if: steps.cache-archive.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p server/data/archive
+          curl -fSL -o server/data/archive/database.zip "${{ steps.archive.outputs.url }}"
+
+      - name: Verify zero CJK characters, import snapshot, build 256 shards & test
+        run: |
+          python3 - <<'PY'
+          import re, subprocess, pathlib
+          cjk = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]')
+          for p in subprocess.check_output(['git', 'ls-files']).decode().splitlines():
+              fp = pathlib.Path(p)
+              if not fp.is_file(): continue
+              raw = fp.read_bytes()
+              if b'\x00' in raw: continue
+              if cjk.search(raw.decode('utf-8', errors='ignore')):
+                  raise SystemExit(f"CJK detected in {p}")
+          print("Zero CJK verified.")
+          PY
+          npm run import -- server/data/archive/database.zip
+          npm run cf:shards
+          npm test
+
+      - name: Auto-deploy refreshed shards to Cloudflare Worker
+        if: env.HAS_CF_TOKEN == 'true'
+        env:
+          HAS_CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || '' }}
+        run: npm run cf:deploy

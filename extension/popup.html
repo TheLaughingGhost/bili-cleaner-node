@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YouTube Skipper</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="header">
+    <div class="brand-wrap">
+      <svg class="logo" viewBox="0 0 340 340" aria-hidden="true">
+        <circle cx="170" cy="170" r="146" fill="none" stroke="currentColor" stroke-width="10" />
+        <path d="M 88.93,152 A 84,84 0 1,0 251.07,152" fill="none" stroke="currentColor" stroke-width="14" stroke-linecap="round" />
+        <path d="M 84,153 C 81,122 96,95 124,82 C 119,93 123,98 133,93 C 146,74 172,62 202,68 C 186,78 186,88 198,88 C 215,86 232,91 248,102 C 236,107 236,115 248,118 C 274,121 300,124 322,135 C 300,145 274,149 254,151 C 214,140 126,140 84,153 Z" fill="currentColor" />
+        <path d="M 120,185 Q 136,163 152,185" fill="none" stroke="currentColor" stroke-width="14" stroke-linecap="round" />
+        <path d="M 188,185 Q 204,163 220,185" fill="none" stroke="currentColor" stroke-width="14" stroke-linecap="round" />
+        <path d="M 111,202 L 229,202 A 59,44 0 0,1 111,202 Z" fill="none" stroke="currentColor" stroke-width="14" stroke-linejoin="round" />
+      </svg>
+      <div>
+        <div class="title">YouTube Skipper</div>
+        <div class="subtitle" id="video-id-label">Waiting for video page...</div>
+      </div>
+    </div>
+    <label class="switch" title="Master switch">
+      <input type="checkbox" id="toggle-enabled" checked />
+      <span class="slider"></span>
+    </label>
+  </header>
+
+  <nav class="tabs">
+    <button type="button" class="tab active" data-tab="video">Video</button>
+    <button type="button" class="tab" data-tab="rules">Rules</button>
+    <button type="button" class="tab" data-tab="network">Nodes / Import</button>
+  </nav>
+
+  <main class="content">
+    <!-- Tab 1: Current Video -->
+    <section id="panel-video" class="panel active">
+      <form id="add-seg-form" class="card form-grid">
+        <div class="row">
+          <input id="inp-start" type="text" placeholder="Start 01:15" required />
+          <input id="inp-end" type="text" placeholder="End 02:05" required />
+          <select id="inp-cat">
+            <option value="sponsor">Sponsor</option>
+            <option value="intro">Intro</option>
+            <option value="outro">Outro</option>
+            <option value="selfpromo">Promo</option>
+            <option value="interaction">Interact</option>
+            <option value="poi_highlight">Highlight</option>
+            <option value="padding">Padding</option>
+            <option value="filler">Filler</option>
+            <option value="preview">Preview</option>
+          </select>
+        </div>
+        <div class="row">
+          <button type="button" id="btn-fill-now" class="btn-secondary">Use Current Time</button>
+          <button type="submit" class="btn-primary">Save &amp; Sync</button>
+        </div>
+      </form>
+
+      <div id="seg-list" class="list"></div>
+    </section>
+
+    <!-- Tab 2: Rules -->
+    <section id="panel-rules" class="panel">
+      <div class="card row-between">
+        <span>Show floating player HUD</span>
+        <input type="checkbox" id="toggle-hud" checked />
+      </div>
+      <div id="rules-list" class="list"></div>
+    </section>
+
+    <!-- Tab 3: Federated Network & Packs -->
+    <section id="panel-network" class="panel">
+      <form id="add-node-form" class="card form-grid">
+        <div class="section-label">Add a self-hosted API node or static JSON mirror</div>
+        <input id="node-url" type="url" placeholder="http://localhost:8787 or https://.../pack.json" required />
+        <div class="row">
+          <input id="node-label" type="text" placeholder="Node label (e.g. Local Node)" />
+          <select id="node-mode">
+            <option value="api">Live API Node</option>
+            <option value="static">Static JSON Mirror</option>
+          </select>
+          <button type="submit" class="btn-primary">Add</button>
+        </div>
+      </form>
+
+      <div id="node-list" class="list"></div>
+
+      <div class="card pack-actions">
+        <div class="section-label">Offline Segment Pack (laughing-ghost-segments/v1)</div>
+        <div class="row">
+          <button type="button" id="btn-export" class="btn-secondary">Export JSON</button>
+          <label class="btn-secondary file-btn">
+            Import JSON
+            <input type="file" id="inp-import" accept="application/json,.json" hidden />
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <div id="status-msg" class="status-msg"></div>
+  </main>
+
+  <script src="shared/core.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

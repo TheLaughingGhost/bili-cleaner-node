@@ -1,0 +1,83 @@
+name: Test & Deploy Cloudflare Node
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+    inputs:
+      archive_url:
+        description: "Optional custom database.zip snapshot URL"
+        required: false
+        default: "https://github.com/bakapiano/bsbsb-database-archive/releases/download/v2026-11-22/database.zip"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-cloudflare-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ARCHIVE_URL: ${{ github.event.inputs.archive_url || vars.ARCHIVE_ZIP_URL || 'https://github.com/bakapiano/bsbsb-database-archive/releases/download/v2026-11-22/database.zip' }}
+      ARCHIVE_SHA256: ${{ vars.ARCHIVE_ZIP_SHA256 || 'd57d8cf54ca2df3f60f03f1c66cb34a5e8aa66bff53ea0fd5ac2e118a079d197' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Set up Python 3
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Cache database archive snapshot
+        id: cache-archive
+        uses: actions/cache@v6
+        with:
+          path: server/data/archive/database.zip
+          key: bsbsb-archive-${{ env.ARCHIVE_URL }}
+
+      - name: Download database archive snapshot
+        if: steps.cache-archive.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p server/data/archive
+          curl -fSL -o server/data/archive/database.zip "$ARCHIVE_URL"
+          if [ "$ARCHIVE_URL" = "https://github.com/bakapiano/bsbsb-database-archive/releases/download/v2026-11-22/database.zip" ]; then
+            echo "$ARCHIVE_SHA256  server/data/archive/database.zip" | sha256sum -c -
+          fi
+
+      - name: Import archive into SQLite & build 256 edge shards
+        run: |
+          npm run import -- server/data/archive/database.zip
+          npm run cf:shards
+
+      - name: Run full test suite
+        run: npm test
+
+      - name: Deploy Worker, 256 Edge Shards & D1 Schema to Cloudflare
+        if: github.event_name != 'pull_request' && env.HAS_CF_TOKEN == 'true'
+        env:
+          HAS_CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || '' }}
+        run: npm run cf:deploy
+
+      - name: Notice if CLOUDFLARE_API_TOKEN secret is not yet configured
+        if: github.event_name != 'pull_request' && env.HAS_CF_TOKEN != 'true'
+        env:
+          HAS_CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        run: |
+          echo "::warning::Tests and shard build succeeded, but CLOUDFLARE_API_TOKEN secret is not set yet. Add CLOUDFLARE_API_TOKEN under Settings -> Secrets and variables -> Actions to enable automatic Cloudflare deploys."
