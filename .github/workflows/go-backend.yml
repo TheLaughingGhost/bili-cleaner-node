@@ -3,15 +3,16 @@ name: Go Backend CI & Build Binaries
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: go-backend-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
   test:
@@ -51,7 +52,7 @@ jobs:
 
       - name: Cross-compile static binaries
         env:
-          VERSION: "1.0.0"
+          VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '1.0.0' }}
         run: |
           mkdir -p dist/release
           for target in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do
@@ -78,9 +79,9 @@ jobs:
           retention-days: 14
 
       - name: Publish GitHub Release on version tags
-        # Release freeze active: disabled until lifted by maintainer
-        if: false
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: "Bili-Cleaner Node ${{ github.ref_name }}"
           generate_release_notes: true
           files: dist/release/*
