@@ -29,12 +29,19 @@ Key Features:
 ```
 
 ### Graphic Assets (in `store-assets/`)
-- **Store Icon (128x128):** `store-assets/icon-128x128.png`
-- **Screenshot #1 (1280x800, Dark — Page Elements):** `store-assets/screenshot-1280x800.png`
-- **Screenshot #2 (1280x800, Light — Page Elements):** `store-assets/screenshot-light-1280x800.png`
-- **Screenshot #3 (1280x800, Dark — Segment Skipping):** `store-assets/screenshot-skipper-1280x800.png`
-- **Small Promo Tile (440x280):** `store-assets/promo-small-440x280.png`
-- **Marquee Promo Tile (1400x560):** `store-assets/promo-marquee-1400x560.png`
+- **Store Icon (128x128, shared):** `store-assets/icon-128x128.png`
+- **English (`en`):**
+  - **Screenshot #1 (1280x800, Dark — Page Elements):** `store-assets/screenshot-1280x800.png`
+  - **Screenshot #2 (1280x800, Light — Page Elements):** `store-assets/screenshot-light-1280x800.png`
+  - **Screenshot #3 (1280x800, Dark — Segment Skipping):** `store-assets/screenshot-skipper-1280x800.png`
+  - **Small Promo Tile (440x280, Light):** `store-assets/promo-small-440x280.png`
+  - **Marquee Promo Tile (1400x560, Light):** `store-assets/promo-marquee-1400x560.png`
+- **Traditional Chinese (`zh-TW`):**
+  - **Screenshot #1 (1280x800, Dark — Page Elements):** `store-assets/zh-TW/screenshot-1280x800.png`
+  - **Screenshot #2 (1280x800, Light — Page Elements):** `store-assets/zh-TW/screenshot-light-1280x800.png`
+  - **Screenshot #3 (1280x800, Dark — Segment Skipping):** `store-assets/zh-TW/screenshot-skipper-1280x800.png`
+  - **Small Promo Tile (440x280, Light):** `store-assets/zh-TW/promo-small-440x280.png`
+  - **Marquee Promo Tile (1400x560, Light):** `store-assets/zh-TW/promo-marquee-1400x560.png`
 
 ---
 
