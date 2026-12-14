@@ -401,3 +401,74 @@ func TestStoreConcurrentReadsAndWrites(t *testing.T) {
 		t.Fatalf("concurrent store error: %v", err)
 	}
 }
+
+func TestSubmitterTrackingGlobalCapsAndAudit(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(":memory:", "audit-salt")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+	st.SetLimits(50, 10)
+	st.SetGlobalDailyLimits(2, 3)
+
+	if _, err := st.SetUsername(ctx, "rotating-actor", "RotateUser"); err != nil {
+		t.Fatalf("SetUsername: %v", err)
+	}
+
+	// Global per-IP daily cap across distinct videos (2/day)
+	if _, _, err := st.AddSegment(ctx, segment.Input{
+		VideoID: "BV1globVid01", Start: 10, End: floatPtr(20), Category: "sponsor",
+	}, "198.51.100.1", "rotating-actor"); err != nil {
+		t.Fatalf("1st submit: %v", err)
+	}
+	if _, _, err := st.AddSegment(ctx, segment.Input{
+		VideoID: "BV1globVid02", Start: 10, End: floatPtr(20), Category: "sponsor",
+	}, "198.51.100.1", "rotating-actor"); err != nil {
+		t.Fatalf("2nd submit: %v", err)
+	}
+	if _, _, err := st.AddSegment(ctx, segment.Input{
+		VideoID: "BV1globVid03", Start: 10, End: floatPtr(20), Category: "sponsor",
+	}, "198.51.100.1", "rotating-actor"); !errors.Is(err, ErrSubmissionRateLimited) {
+		t.Fatalf("expected global IP cap ErrSubmissionRateLimited, got %v", err)
+	}
+
+	// Switching IP allows 3rd submit for rotating-actor, then 4th hits per-user cap (3/day)
+	if _, _, err := st.AddSegment(ctx, segment.Input{
+		VideoID: "BV1globVid03", Start: 10, End: floatPtr(20), Category: "sponsor",
+	}, "198.51.100.2", "rotating-actor"); err != nil {
+		t.Fatalf("3rd submit from second IP: %v", err)
+	}
+	if _, _, err := st.AddSegment(ctx, segment.Input{
+		VideoID: "BV1globVid04", Start: 10, End: floatPtr(20), Category: "sponsor",
+	}, "198.51.100.3", "rotating-actor"); !errors.Is(err, ErrSubmissionRateLimited) {
+		t.Fatalf("expected global user cap ErrSubmissionRateLimited, got %v", err)
+	}
+
+	// Audit reports counts, active users with submitted count, and recent segments with hashes
+	report, err := st.Audit(ctx, 10)
+	if err != nil {
+		t.Fatalf("Audit: %v", err)
+	}
+	if report.Counts.TotalSegments != 3 || report.Counts.ActiveSegments != 3 {
+		t.Fatalf("unexpected audit counts: %+v", report.Counts)
+	}
+	if len(report.ActiveUsers) != 1 || report.ActiveUsers[0].Username != "RotateUser" || report.ActiveUsers[0].SubmittedSegments != 3 {
+		t.Fatalf("unexpected audit users: %+v", report.ActiveUsers)
+	}
+	if len(report.RecentSegments) != 3 || report.RecentSegments[0].SubmitterHash == "" || report.RecentSegments[0].IPHash == "" {
+		t.Fatalf("expected submitterHash and ipHash populated in audit: %+v", report.RecentSegments)
+	}
+
+	// Shadow-banning by userID alone hides all 3 segments submitted across different IPs
+	if err := st.ShadowBan(ctx, "", "rotating-actor", "slop burst", true); err != nil {
+		t.Fatalf("ShadowBan by userID: %v", err)
+	}
+	for _, vid := range []string{"BV1globVid01", "BV1globVid02", "BV1globVid03"} {
+		segs, err := st.GetSegments(ctx, vid, "")
+		if err != nil || len(segs) != 0 {
+			t.Fatalf("expected %s segments hidden after user shadow-ban, got %+v err=%v", vid, segs, err)
+		}
+	}
+}
+

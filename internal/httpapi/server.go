@@ -218,6 +218,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/admin/shadowBan", s.handleAdminShadowBan)
 	s.mux.HandleFunc("POST /api/admin/unban", s.handleAdminUnban)
 	s.mux.HandleFunc("POST /api/admin/lockSegment", s.handleAdminLockSegment)
+	s.mux.HandleFunc("GET /api/admin/audit", s.handleAdminAudit)
 
 	// Fallback JSON 404
 	s.mux.HandleFunc("/", s.handleNotFound)
@@ -905,6 +906,10 @@ func (s *Server) handleVoteOnSponsorTime(w http.ResponseWriter, r *http.Request)
 	} else if body.Type != nil {
 		voteType = *body.Type
 	}
+	if voteType != 0 && voteType != 1 && voteType != 20 {
+		writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "Invalid type parameter"}, "no-store")
+		return
+	}
 
 	votes, err := s.store.VoteSponsorTime(r.Context(), uuid, voteType, ip, userID)
 	if err != nil {
@@ -1025,6 +1030,14 @@ func (s *Server) handleSetUsername(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(q.Get("username"))
 	if username == "" {
 		username = strings.TrimSpace(body.Username)
+	}
+	if len(userID) > 128 {
+		writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "Invalid userID"}, "no-store")
+		return
+	}
+	if segment.SanitizeText(username, 64) == "" {
+		writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "Username cannot be empty"}, "no-store")
+		return
 	}
 	saved, err := s.store.SetUsernameWithPublicID(r.Context(), userID, publicUserID, username)
 	if err != nil {
@@ -1193,6 +1206,25 @@ func (s *Server) handleAdminLockSegment(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, r, http.StatusOK, map[string]any{"ok": true, "segmentId": segID, "locked": body.Locked}, "no-store")
 }
 
+func (s *Server) handleAdminAudit(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	limit := 25
+	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil {
+			limit = parsed
+		}
+	}
+	report, err := s.store.Audit(r.Context(), limit)
+	if err != nil {
+		s.logger.Error("admin audit failed", "err", err)
+		writeJSON(w, r, http.StatusInternalServerError, map[string]string{"error": "Database error"}, "no-store")
+		return
+	}
+	writeJSON(w, r, http.StatusOK, report, "no-store")
+}
+
 func (s *Server) writeStoreError(w http.ResponseWriter, r *http.Request, op string, err error) {
 	switch {
 	case isValidationError(err):
@@ -1211,7 +1243,12 @@ func (s *Server) writeStoreError(w http.ResponseWriter, r *http.Request, op stri
 
 func isValidationError(err error) bool {
 	return errors.Is(err, segment.ErrInvalidVideoID) ||
+		errors.Is(err, segment.ErrInvalidCID) ||
 		errors.Is(err, segment.ErrInvalidCategory) ||
+		errors.Is(err, segment.ErrInvalidActionType) ||
 		errors.Is(err, segment.ErrInvalidTimeRange) ||
-		errors.Is(err, segment.ErrSegmentTooShort)
+		errors.Is(err, segment.ErrSegmentTooShort) ||
+		errors.Is(err, segment.ErrSegmentTooLong) ||
+		errors.Is(err, segment.ErrInvalidVideoDuration) ||
+		errors.Is(err, segment.ErrExceedsVideoDuration)
 }

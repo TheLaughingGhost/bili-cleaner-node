@@ -102,20 +102,47 @@ func TestNormalizeValidation(t *testing.T) {
 	}
 
 	// Error cases
-	if _, err := Normalize(Input{VideoID: "", Start: 1, End: floatPtr(5), Category: "sponsor"}, ""); !errors.Is(err, ErrInvalidVideoID) {
-		t.Errorf("expected ErrInvalidVideoID, got %v", err)
+	for _, badVid := range []string{"", "BV1x", "not-a-video", "web:spam.example/x", "bili:BV1 bad id"} {
+		if _, err := Normalize(Input{VideoID: badVid, Start: 1, End: floatPtr(5), Category: "sponsor"}, ""); !errors.Is(err, ErrInvalidVideoID) {
+			t.Errorf("expected ErrInvalidVideoID for %q, got %v", badVid, err)
+		}
 	}
-	if _, err := Normalize(Input{VideoID: "BV1x", Start: 1, End: floatPtr(5), Category: "nope"}, ""); !errors.Is(err, ErrInvalidCategory) {
+	if _, err := Normalize(Input{VideoID: "BV1test00001", CID: "abc", Start: 1, End: floatPtr(5), Category: "sponsor"}, ""); !errors.Is(err, ErrInvalidCID) {
+		t.Errorf("expected ErrInvalidCID, got %v", err)
+	}
+	if _, err := Normalize(Input{VideoID: "BV1test00001", Start: 1, End: floatPtr(5), Category: "nope"}, ""); !errors.Is(err, ErrInvalidCategory) {
 		t.Errorf("expected ErrInvalidCategory, got %v", err)
 	}
-	if _, err := Normalize(Input{VideoID: "BV1x", Start: 10, End: floatPtr(10.2), Category: "sponsor"}, ""); !errors.Is(err, ErrSegmentTooShort) {
+	if _, err := Normalize(Input{VideoID: "BV1test00001", Start: 1, End: floatPtr(5), Category: "sponsor", ActionType: "slop"}, ""); !errors.Is(err, ErrInvalidActionType) {
+		t.Errorf("expected ErrInvalidActionType, got %v", err)
+	}
+	if _, err := Normalize(Input{VideoID: "BV1test00001", Start: 10, End: floatPtr(10.2), Category: "sponsor"}, ""); !errors.Is(err, ErrSegmentTooShort) {
 		t.Errorf("expected ErrSegmentTooShort, got %v", err)
 	}
-	if _, err := Normalize(Input{VideoID: "BV1x", Start: 20, End: floatPtr(10), Category: "sponsor"}, ""); !errors.Is(err, ErrInvalidTimeRange) {
+	if _, err := Normalize(Input{VideoID: "BV1test00001", Start: 10, End: floatPtr(30000), Category: "sponsor"}, ""); !errors.Is(err, ErrSegmentTooLong) {
+		t.Errorf("expected ErrSegmentTooLong, got %v", err)
+	}
+	if _, err := Normalize(Input{VideoID: "BV1test00001", Start: 90000, End: floatPtr(90010), Category: "sponsor"}, ""); !errors.Is(err, ErrInvalidTimeRange) {
+		t.Errorf("expected ErrInvalidTimeRange for >24h timestamp, got %v", err)
+	}
+	if _, err := Normalize(Input{VideoID: "BV1test00001", Start: 0, End: floatPtr(60), Category: "sponsor", ActionType: "full"}, ""); !errors.Is(err, ErrInvalidTimeRange) {
+		t.Errorf("expected ErrInvalidTimeRange for non-zero full label, got %v", err)
+	}
+	if _, err := Normalize(Input{VideoID: "BV1test00001", Start: 20, End: floatPtr(10), Category: "sponsor"}, ""); !errors.Is(err, ErrInvalidTimeRange) {
 		t.Errorf("expected ErrInvalidTimeRange, got %v", err)
 	}
-	if _, err := Normalize(Input{VideoID: "BV1x", Start: math.NaN(), End: floatPtr(10), Category: "sponsor"}, ""); !errors.Is(err, ErrInvalidTimeRange) {
+	if _, err := Normalize(Input{VideoID: "BV1test00001", Start: math.NaN(), End: floatPtr(10), Category: "sponsor"}, ""); !errors.Is(err, ErrInvalidTimeRange) {
 		t.Errorf("expected ErrInvalidTimeRange for NaN, got %v", err)
+	}
+	if _, err := Normalize(Input{VideoID: "BV1test00001", Start: 10, End: floatPtr(120), VideoDuration: 100, Category: "sponsor"}, ""); !errors.Is(err, ErrExceedsVideoDuration) {
+		t.Errorf("expected ErrExceedsVideoDuration, got %v", err)
+	}
+	if _, err := Normalize(Input{VideoID: "BV1test00001", Start: 10, End: floatPtr(20), VideoDuration: 90000, Category: "sponsor"}, ""); !errors.Is(err, ErrInvalidVideoDuration) {
+		t.Errorf("expected ErrInvalidVideoDuration, got %v", err)
+	}
+	sanitized, err := Normalize(Input{VideoID: "BV1test00001", CID: "98765", Start: 10, End: floatPtr(20), Category: "sponsor", Note: "hi\x00\x07\nthere "}, "")
+	if err != nil || sanitized.Note != "hithere" || sanitized.CID != "98765" {
+		t.Errorf("expected sanitized note and numeric cid, got seg=%+v err=%v", sanitized, err)
 	}
 }
 

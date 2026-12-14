@@ -27,6 +27,17 @@ export function toRawVideoId(canonical) {
   return base;
 }
 
+const MAX_TIMESTAMP_SECONDS = 86400;
+const MAX_SEGMENT_DURATION_SECONDS = 21600;
+const DURATION_TOLERANCE_SECONDS = 5;
+const VALID_CANONICAL_VIDEO_ID_RE = /^(?:bili:(?:BV[0-9A-Za-z]{7,16}|(?:ep|ss|av)\d{1,12})|yt:[0-9A-Za-z_-]{11})$/;
+const VALID_CID_RE = /^\d{1,20}$/;
+const CONTROL_CHARS_GLOBAL_RE = /[\u0000-\u001f\u007f]/g;
+
+export function isValidCanonicalVideoId(canonical) {
+  return typeof canonical === "string" && VALID_CANONICAL_VIDEO_ID_RE.test(canonical);
+}
+
 export function computeHashPrefix(rawVideoId) {
   return crypto.createHash("sha256").update(rawVideoId).digest("hex").slice(0, 4);
 }
@@ -64,6 +75,8 @@ export class SegmentStore {
         duration REAL NOT NULL DEFAULT 0,
         source TEXT NOT NULL DEFAULT 'node',
         note TEXT NOT NULL DEFAULT '',
+        submitter_hash TEXT NOT NULL DEFAULT '',
+        ip_hash TEXT NOT NULL DEFAULT '',
         updated_at INTEGER NOT NULL
       );
 
@@ -83,6 +96,10 @@ export class SegmentStore {
         value TEXT NOT NULL
       );
     `);
+    try { this.db.exec(`ALTER TABLE segments ADD COLUMN submitter_hash TEXT NOT NULL DEFAULT ''`); } catch (_) {}
+    try { this.db.exec(`ALTER TABLE segments ADD COLUMN ip_hash TEXT NOT NULL DEFAULT ''`); } catch (_) {}
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_segments_submitter_hash ON segments(submitter_hash)`);
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_segments_ip_hash ON segments(ip_hash)`);
 
     this._stmts = {
       byVideo: this.db.prepare(`
@@ -116,8 +133,8 @@ export class SegmentStore {
         INSERT INTO segments (
           id, video_id, raw_video_id, cid, hash_prefix,
           start_time, end_time, category, action_type,
-          votes, locked, hidden, views, duration, source, note, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          votes, locked, hidden, views, duration, source, note, submitter_hash, ip_hash, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `),
       upsertVote: this.db.prepare(`
         INSERT INTO votes (segment_id, voter_hash, delta)
@@ -160,6 +177,16 @@ export class SegmentStore {
     return crypto.createHash("sha256").update(`${this.salt}:${ip || "anon"}`).digest("hex").slice(0, 16);
   }
 
+  hashIp(ip) {
+    return crypto.createHash("sha256").update(`${this.salt}:ip:${ip || "anon"}`).digest("hex").slice(0, 16);
+  }
+
+  hashUser(userId) {
+    const trimmed = String(userId || "").trim();
+    if (!trimmed) return "";
+    return crypto.createHash("sha256").update(trimmed).digest("hex");
+  }
+
   getSegments(videoId, cid = "") {
     const canonical = toCanonicalVideoId(videoId);
     const raw = toRawVideoId(canonical);
@@ -198,10 +225,19 @@ export class SegmentStore {
       return { ok: false, status: 400, error: "Invalid videoId" };
     }
     const canonical = toCanonicalVideoId(videoId);
+    if (!isValidCanonicalVideoId(canonical)) {
+      return { ok: false, status: 400, error: "Invalid videoId" };
+    }
+    const cleanCid = String(rawInput?.cid ?? "").trim();
+    if (cleanCid && !VALID_CID_RE.test(cleanCid)) {
+      return { ok: false, status: 400, error: "Invalid cid" };
+    }
     const rawVid = toRawVideoId(canonical);
     const normalized = LGCore.normalizeSegment(
       {
         ...rawInput,
+        cid: cleanCid,
+        note: String(rawInput?.note ?? rawInput?.description ?? "").replace(CONTROL_CHARS_GLOBAL_RE, "").trim(),
         videoId: canonical,
         source: "node",
         votes: 1,
@@ -212,6 +248,26 @@ export class SegmentStore {
     if (!normalized) {
       return { ok: false, status: 400, error: "Invalid segment fields (check start, end, category)" };
     }
+    if (normalized.start > MAX_TIMESTAMP_SECONDS || normalized.end > MAX_TIMESTAMP_SECONDS) {
+      return { ok: false, status: 400, error: "Invalid start/end range" };
+    }
+    if (normalized.actionType === "full" && (normalized.start !== 0 || normalized.end !== 0)) {
+      return { ok: false, status: 400, error: "Full-video segments must have start=0 and end=0" };
+    }
+    if ((normalized.actionType === "skip" || normalized.actionType === "mute") &&
+      normalized.end - normalized.start > MAX_SEGMENT_DURATION_SECONDS) {
+      return { ok: false, status: 400, error: "Segment duration exceeds maximum allowed length" };
+    }
+    const rawDur = rawInput?.videoDuration;
+    if (rawDur !== undefined && rawDur !== null && rawDur !== "") {
+      const dur = Number(rawDur);
+      if (!Number.isFinite(dur) || dur < 0 || dur > MAX_TIMESTAMP_SECONDS) {
+        return { ok: false, status: 400, error: "Invalid videoDuration" };
+      }
+      if (dur > 0 && normalized.end > dur + DURATION_TOLERANCE_SECONDS) {
+        return { ok: false, status: 400, error: "Segment exceeds videoDuration" };
+      }
+    }
 
     const existing = this._stmts.findById.get(normalized.id);
     if (existing) {
@@ -219,6 +275,8 @@ export class SegmentStore {
     }
 
     const voter = this.hashVoter(voterIp);
+    const ipHash = this.hashIp(voterIp);
+    const submitterHash = this.hashUser(rawInput?.userID || "");
     const hashPrefix = computeHashPrefix(rawVid);
 
     this.db.exec("BEGIN");
@@ -227,7 +285,7 @@ export class SegmentStore {
         normalized.id,
         canonical,
         rawVid,
-        normalized.cid || "",
+        cleanCid,
         hashPrefix,
         normalized.start,
         normalized.end,
@@ -240,6 +298,8 @@ export class SegmentStore {
         0,
         "node",
         normalized.note || "",
+        submitterHash,
+        ipHash,
         normalized.updatedAt
       );
       this._stmts.upsertVote.run(normalized.id, voter, 1);
@@ -264,6 +324,12 @@ export class SegmentStore {
       if (row.video_id !== canonical && row.raw_video_id !== raw) {
         return { ok: false, status: 404, error: "Segment does not belong to videoId" };
       }
+    }
+    if (row.locked && value < 0) {
+      return { ok: false, status: 403, error: "Vote rejected: segment is locked" };
+    }
+    if (row.votes <= -2 && row.action_type !== "full" && value > 0) {
+      return { ok: false, status: 403, error: "Not allowed to upvote heavily downvoted segment" };
     }
 
     const voter = this.hashVoter(voterIp);

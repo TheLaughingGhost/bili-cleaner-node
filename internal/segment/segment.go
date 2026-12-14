@@ -20,16 +20,27 @@ const (
 	// MaxVideoIDLen caps accepted video identifier length.
 	MaxVideoIDLen = 128
 	// MaxCIDLen caps accepted Bilibili CID length.
-	MaxCIDLen = 64
+	MaxCIDLen = 20
 	// MaxNoteRunes caps segment note/description length.
 	MaxNoteRunes = 160
+	// MaxTimestampSeconds caps segment start/end timestamps at 24 hours.
+	MaxTimestampSeconds = 86400.0
+	// MaxSegmentDurationSeconds caps a single skip/mute segment length at 6 hours.
+	MaxSegmentDurationSeconds = 21600.0
+	// DurationToleranceSeconds allows minor player duration rounding drift.
+	DurationToleranceSeconds = 5.0
 )
 
 var (
-	ErrInvalidVideoID   = errors.New("invalid videoId")
-	ErrInvalidCategory  = errors.New("invalid category")
-	ErrInvalidTimeRange = errors.New("invalid start/end range")
-	ErrSegmentTooShort  = errors.New("segment must be at least 0.5s long")
+	ErrInvalidVideoID       = errors.New("invalid videoId")
+	ErrInvalidCID           = errors.New("invalid cid")
+	ErrInvalidCategory      = errors.New("invalid category")
+	ErrInvalidActionType    = errors.New("invalid actionType")
+	ErrInvalidTimeRange     = errors.New("invalid start/end range")
+	ErrSegmentTooShort      = errors.New("segment must be at least 0.5s long")
+	ErrSegmentTooLong       = errors.New("segment duration exceeds maximum allowed length")
+	ErrInvalidVideoDuration = errors.New("invalid videoDuration")
+	ErrExceedsVideoDuration = errors.New("segment exceeds videoDuration")
 )
 
 var validCategories = map[string]struct{}{
@@ -59,10 +70,12 @@ var validActionTypes = map[string]struct{}{
 }
 
 var (
-	reBiliPart   = regexp.MustCompile(`^(bili:BV[0-9A-Za-z]+):p\d+$`)
-	rePrefixedID = regexp.MustCompile(`^(bili|yt|web):`)
-	reBareBV     = regexp.MustCompile(`^(?i)BV[0-9A-Za-z]+$`)
-	reHashPrefix = regexp.MustCompile(`^[0-9a-f]{4,8}$`)
+	reBiliPart         = regexp.MustCompile(`^(bili:BV[0-9A-Za-z]+):p\d+$`)
+	rePrefixedID       = regexp.MustCompile(`^(bili|yt|web):`)
+	reBareBV           = regexp.MustCompile(`^(?i)BV[0-9A-Za-z]+$`)
+	reValidCanonicalID = regexp.MustCompile(`^(?:bili:(?:BV[0-9A-Za-z]{7,16}|(?:ep|ss|av)\d{1,12})|yt:[0-9A-Za-z_-]{11})$`)
+	reValidCID         = regexp.MustCompile(`^\d{1,20}$`)
+	reHashPrefix       = regexp.MustCompile(`^[0-9a-f]{4,8}$`)
 )
 
 // Segment represents a normalized video segment using dual-protocol wire fields
@@ -223,6 +236,29 @@ func MakeID(canonicalVideoID string, start, end float64, category, actionType st
 	return fmt.Sprintf("%s|%s|%s|%d-%d", canonicalVideoID, category, actionType, s, e)
 }
 
+// IsValidCanonicalVideoID checks whether canonical matches an allowed Bilibili or YouTube video ID.
+func IsValidCanonicalVideoID(canonical string) bool {
+	return reValidCanonicalID.MatchString(canonical)
+}
+
+// IsValidCID checks whether cid is empty or strictly 1-20 ASCII digits.
+func IsValidCID(cid string) bool {
+	return cid == "" || reValidCID.MatchString(cid)
+}
+
+// SanitizeText strips ASCII control characters, trims whitespace, and caps length at maxRunes.
+func SanitizeText(s string, maxRunes int) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return TruncateRunes(strings.TrimSpace(b.String()), maxRunes)
+}
+
 // TruncateRunes trims s to at most maxRunes Unicode code points.
 func TruncateRunes(s string, maxRunes int) string {
 	if maxRunes <= 0 {
@@ -250,8 +286,13 @@ func Normalize(in Input, fallbackVideoID string) (Segment, error) {
 		rawVidInput = strings.TrimSpace(fallbackVideoID)
 	}
 	canonical := ToCanonicalVideoID(rawVidInput)
-	if canonical == "" || len(canonical) > MaxVideoIDLen {
+	if canonical == "" || len(canonical) > MaxVideoIDLen || !IsValidCanonicalVideoID(canonical) {
 		return Segment{}, ErrInvalidVideoID
+	}
+
+	cleanCID := strings.TrimSpace(in.CID)
+	if !IsValidCID(cleanCID) {
+		return Segment{}, ErrInvalidCID
 	}
 
 	cat, ok := ResolveCategory(in.Category)
@@ -260,12 +301,14 @@ func Normalize(in Input, fallbackVideoID string) (Segment, error) {
 	}
 
 	act := strings.TrimSpace(in.ActionType)
-	if !IsValidActionType(act) {
+	if act == "" {
 		if cat == "poi_highlight" {
 			act = "poi"
 		} else {
 			act = "skip"
 		}
+	} else if !IsValidActionType(act) {
+		return Segment{}, ErrInvalidActionType
 	}
 
 	start := in.Start
@@ -273,16 +316,35 @@ func Normalize(in Input, fallbackVideoID string) (Segment, error) {
 	if in.End != nil {
 		end = *in.End
 	}
-	if math.IsNaN(start) || math.IsInf(start, 0) || math.IsNaN(end) || math.IsInf(end, 0) || start < 0 || end < start {
+	if math.IsNaN(start) || math.IsInf(start, 0) || math.IsNaN(end) || math.IsInf(end, 0) ||
+		start < 0 || end < start || start > MaxTimestampSeconds || end > MaxTimestampSeconds {
 		return Segment{}, ErrInvalidTimeRange
 	}
-	if (act == "skip" || act == "mute") && end-start < 0.5 {
-		return Segment{}, ErrSegmentTooShort
+	if act == "full" && (start != 0 || end != 0) {
+		return Segment{}, ErrInvalidTimeRange
+	}
+	if act == "skip" || act == "mute" {
+		span := end - start
+		if span < 0.5 {
+			return Segment{}, ErrSegmentTooShort
+		}
+		if span > MaxSegmentDurationSeconds {
+			return Segment{}, ErrSegmentTooLong
+		}
 	}
 
 	rStart := roundTo(start, 2)
 	rEnd := roundTo(end, 2)
 	rawVid := ToRawVideoID(canonical)
+
+	dur := in.VideoDuration
+	if math.IsNaN(dur) || math.IsInf(dur, 0) || dur < 0 || dur > MaxTimestampSeconds {
+		return Segment{}, ErrInvalidVideoDuration
+	}
+	dur = roundTo(dur, 3)
+	if dur > 0 && rEnd > dur+DurationToleranceSeconds {
+		return Segment{}, ErrExceedsVideoDuration
+	}
 
 	id := strings.TrimSpace(in.ID)
 	if id == "" {
@@ -299,13 +361,7 @@ func Normalize(in Input, fallbackVideoID string) (Segment, error) {
 		updatedAt = time.Now().UnixMilli()
 	}
 
-	dur := in.VideoDuration
-	if math.IsNaN(dur) || math.IsInf(dur, 0) || dur < 0 {
-		dur = 0
-	} else {
-		dur = roundTo(dur, 3)
-	}
-
+	cleanNote := SanitizeText(in.Note, MaxNoteRunes)
 	seg := Segment{
 		UUID:          id,
 		ID:            id,
@@ -316,13 +372,13 @@ func Normalize(in Input, fallbackVideoID string) (Segment, error) {
 		End:           rEnd,
 		Category:      cat,
 		ActionType:    act,
-		CID:           TruncateRunes(strings.TrimSpace(in.CID), MaxCIDLen),
+		CID:           cleanCID,
 		Votes:         in.Votes,
 		Locked:        in.Locked,
 		VideoDuration: dur,
-		Description:   TruncateRunes(strings.TrimSpace(in.Note), MaxNoteRunes),
+		Description:   cleanNote,
 		Source:        source,
-		Note:          TruncateRunes(strings.TrimSpace(in.Note), MaxNoteRunes),
+		Note:          cleanNote,
 		UpdatedAt:     updatedAt,
 	}
 	return seg, nil

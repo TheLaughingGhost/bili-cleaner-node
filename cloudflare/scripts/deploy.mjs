@@ -127,6 +127,34 @@ async function ensureWorkersSubdomain(accountId) {
   throw new Error("Could not register a workers.dev subdomain automatically.");
 }
 
+const SEGMENT_COLUMN_MIGRATIONS = [
+  { name: "locked", ddl: "ALTER TABLE segments ADD COLUMN locked INTEGER NOT NULL DEFAULT 0" },
+  { name: "submitter_hash", ddl: "ALTER TABLE segments ADD COLUMN submitter_hash TEXT NOT NULL DEFAULT ''" },
+  { name: "ip_hash", ddl: "ALTER TABLE segments ADD COLUMN ip_hash TEXT NOT NULL DEFAULT ''" }
+];
+
+async function queryD1(accountId, databaseId, sql) {
+  const result = await cfApi(`/accounts/${accountId}/d1/database/${databaseId}/query`, {
+    method: "POST",
+    body: JSON.stringify({ sql })
+  });
+  return (Array.isArray(result) && result[0]?.results) || [];
+}
+
+async function migrateExistingD1Columns(accountId, databaseId) {
+  const columns = await queryD1(accountId, databaseId, "PRAGMA table_info(segments)");
+  if (columns.length === 0) {
+    return;
+  }
+  const existing = new Set(columns.map((c) => c.name));
+  for (const col of SEGMENT_COLUMN_MIGRATIONS) {
+    if (!existing.has(col.name)) {
+      console.log(`Migrating D1 segments table: adding column "${col.name}"...`);
+      await queryD1(accountId, databaseId, col.ddl);
+    }
+  }
+}
+
 async function main() {
   if (!fs.existsSync(shardsManifest)) {
     console.log("Building 256 archive edge shards...");
@@ -138,6 +166,9 @@ async function main() {
 
   const dbId = await ensureD1Database(accountId);
   writeWranglerConfigWithD1(dbId);
+
+  console.log("Checking D1 column migrations...");
+  await migrateExistingD1Columns(accountId, dbId);
 
   console.log("Applying D1 schema...");
   runWrangler(["d1", "execute", DB_NAME, "--remote", "--file=schema.sql"], {
