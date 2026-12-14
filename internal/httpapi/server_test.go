@@ -571,3 +571,79 @@ func TestBodyLimitMalformedJSONAndGzip(t *testing.T) {
 		t.Fatalf("failed to decode gzip export payload: err=%v", err)
 	}
 }
+
+func TestAdminAuditAndAntiSlopHTTPValidation(t *testing.T) {
+	ts, _ := setupTestServer(t, Config{
+		RateLimitPerMin:        500,
+		WriteRateLimitPer15Min: 100,
+		AdminToken:             "audit-secret-token",
+		TrustProxy:             "x-forwarded-for",
+	})
+
+	// Unauthorized & invalid token on /api/admin/audit
+	resp, _ := doJSON(t, http.MethodGet, ts.URL+"/api/admin/audit", nil, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without bearer token, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(t, http.MethodGet, ts.URL+"/api/admin/audit", nil, map[string]string{"Authorization": "Bearer nope"})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for wrong token, got %d", resp.StatusCode)
+	}
+
+	// Register a user and test slop rejections
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/setUsername?userID=http-audit-user&username=AuditUser", nil, map[string]string{"X-Forwarded-For": "10.9.0.1"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("setUsername status=%d", resp.StatusCode)
+	}
+	for _, bad := range []map[string]any{
+		{"videoId": "slop-id", "userID": "http-audit-user", "start": 10, "end": 20, "category": "sponsor"},
+		{"videoId": "BV1audit0001", "cid": "bad-cid", "userID": "http-audit-user", "start": 10, "end": 20, "category": "sponsor"},
+		{"videoId": "BV1audit0001", "userID": "http-audit-user", "start": 90000, "end": 90010, "category": "sponsor"},
+		{"videoId": "BV1audit0001", "userID": "http-audit-user", "start": 10, "end": 30000, "category": "sponsor"},
+		{"videoId": "BV1audit0001", "userID": "http-audit-user", "start": 0, "end": 50, "category": "sponsor", "actionType": "full"},
+	} {
+		resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/segments", bad, map[string]string{"X-Forwarded-For": "10.9.0.1"})
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 for bad payload %+v, got %d", bad, resp.StatusCode)
+		}
+	}
+
+	// Submit one valid segment
+	resp, raw := doJSON(t, http.MethodPost, ts.URL+"/api/segments", map[string]any{
+		"videoId":  "BV1audit0001",
+		"cid":      "12345678",
+		"userID":   "http-audit-user",
+		"start":    15,
+		"end":      45,
+		"category": "sponsor",
+	}, map[string]string{"X-Forwarded-For": "10.9.0.1"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for valid segment, got %d %s", resp.StatusCode, raw)
+	}
+	var out struct {
+		Segment segment.Segment `json:"segment"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal segment: %v", err)
+	}
+
+	// Invalid voteOnSponsorTime type=99 rejected with 400
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/voteOnSponsorTime?UUID="+out.Segment.UUID+"&type=99", nil, map[string]string{"X-Forwarded-For": "10.9.0.2"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid voteType=99, got %d", resp.StatusCode)
+	}
+
+	// Authenticated /api/admin/audit returns counts, activeUsers, and recentSegments
+	resp, raw = doJSON(t, http.MethodGet, ts.URL+"/api/admin/audit?limit=10", nil, map[string]string{"Authorization": "Bearer audit-secret-token"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /api/admin/audit, got %d %s", resp.StatusCode, raw)
+	}
+	var report store.AuditReport
+	if err := json.Unmarshal(raw, &report); err != nil {
+		t.Fatalf("unmarshal audit report: %v", err)
+	}
+	if !report.OK || report.Counts.TotalSegments != 1 || len(report.ActiveUsers) != 1 || report.ActiveUsers[0].Username != "AuditUser" {
+		t.Fatalf("unexpected audit report: %+v", report)
+	}
+}
+

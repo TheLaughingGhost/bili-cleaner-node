@@ -30,10 +30,12 @@ var (
 )
 
 const (
-	DefaultMaxSegmentsPerVideo       = 50
-	DefaultMaxSubmissionsPerIPPerDay = 10
-	statsCacheTTL                    = 5 * time.Second
-	submissionLogRetentionMillis     = 24 * 60 * 60 * 1000
+	DefaultMaxSegmentsPerVideo            = 50
+	DefaultMaxSubmissionsPerIPPerDay      = 10
+	DefaultMaxSubmissionsPerIPTotalPerDay = 40
+	DefaultMaxSubmissionsPerUserPerDay    = 40
+	statsCacheTTL                         = 5 * time.Second
+	submissionLogRetentionMillis          = 24 * 60 * 60 * 1000
 )
 
 // Stats summarizes database counts and archive metadata.
@@ -42,6 +44,66 @@ type Stats struct {
 	Segments       int64             `json:"segments"`
 	ActiveSegments int64             `json:"activeSegments"`
 	Meta           map[string]string `json:"meta"`
+}
+
+// AuditCounts summarizes database health and moderation counts for operator audits.
+type AuditCounts struct {
+	TotalSegments     int64 `json:"totalSegments"`
+	ActiveSegments    int64 `json:"activeSegments"`
+	HiddenSegments    int64 `json:"hiddenSegments"`
+	DownvotedSegments int64 `json:"downvotedSegments"`
+	LockedSegments    int64 `json:"lockedSegments"`
+	TotalVotes        int64 `json:"totalVotes"`
+	UniqueVoters      int64 `json:"uniqueVoters"`
+	TotalUsernames    int64 `json:"totalUsernames"`
+	ShadowBannedIPs   int64 `json:"shadowBannedIps"`
+	ShadowBannedUsers int64 `json:"shadowBannedUsers"`
+}
+
+// AuditUser summarizes a registered contributor without exposing raw credentials.
+type AuditUser struct {
+	PublicUserID            string `json:"publicUserId"`
+	OwnerHash               string `json:"ownerHash"`
+	Username                string `json:"username"`
+	SubmittedSegments       int64  `json:"submittedSegments"`
+	ActiveSubmittedSegments int64  `json:"activeSubmittedSegments"`
+	UpdatedAt               int64  `json:"updatedAt"`
+}
+
+// AuditVoter summarizes an active voter keyed only by one-way salted IP hash.
+type AuditVoter struct {
+	VoterHash  string `json:"voterHash"`
+	VoteCount  int64  `json:"voteCount"`
+	NetDelta   int64  `json:"netDelta"`
+	LastSeenAt int64  `json:"lastSeenAt,omitempty"`
+}
+
+// AuditSegment summarizes a recent segment row for operator slop review.
+type AuditSegment struct {
+	ID            string  `json:"id"`
+	VideoID       string  `json:"videoId"`
+	CID           string  `json:"cid"`
+	Start         float64 `json:"start"`
+	End           float64 `json:"end"`
+	Category      string  `json:"category"`
+	ActionType    string  `json:"actionType"`
+	Votes         int     `json:"votes"`
+	Locked        int     `json:"locked"`
+	Hidden        int     `json:"hidden"`
+	Note          string  `json:"note"`
+	SubmitterHash string  `json:"submitterHash"`
+	IPHash        string  `json:"ipHash"`
+	UpdatedAt     int64   `json:"updatedAt"`
+}
+
+// AuditReport is returned by GET /api/admin/audit.
+type AuditReport struct {
+	OK             bool           `json:"ok"`
+	AuditedAt      string         `json:"auditedAt"`
+	Counts         AuditCounts    `json:"counts"`
+	ActiveUsers    []AuditUser    `json:"activeUsers"`
+	ActiveVoters   []AuditVoter   `json:"activeVoters"`
+	RecentSegments []AuditSegment `json:"recentSegments"`
 }
 
 // PrefixQueryOptions controls filtering for k-anonymity hash-prefix queries.
@@ -61,8 +123,10 @@ type SQLiteStore struct {
 	readDB  *sql.DB
 	shared  bool
 
-	maxSegmentsPerVideo       int
-	maxSubmissionsPerIPPerDay int
+	maxSegmentsPerVideo            int
+	maxSubmissionsPerIPPerDay      int
+	maxSubmissionsPerIPTotalPerDay int
+	maxSubmissionsPerUserPerDay    int
 
 	writeMu sync.Mutex
 
@@ -96,13 +160,15 @@ func Open(dbPath, salt string) (*SQLiteStore, error) {
 	writeDB.SetMaxIdleConns(1)
 
 	s := &SQLiteStore{
-		dbPath:                    dbPath,
-		salt:                      salt,
-		writeDB:                   writeDB,
-		readDB:                    writeDB,
-		shared:                    isMemory,
-		maxSegmentsPerVideo:       DefaultMaxSegmentsPerVideo,
-		maxSubmissionsPerIPPerDay: DefaultMaxSubmissionsPerIPPerDay,
+		dbPath:                         dbPath,
+		salt:                           salt,
+		writeDB:                        writeDB,
+		readDB:                         writeDB,
+		shared:                         isMemory,
+		maxSegmentsPerVideo:            DefaultMaxSegmentsPerVideo,
+		maxSubmissionsPerIPPerDay:      DefaultMaxSubmissionsPerIPPerDay,
+		maxSubmissionsPerIPTotalPerDay: DefaultMaxSubmissionsPerIPTotalPerDay,
+		maxSubmissionsPerUserPerDay:    DefaultMaxSubmissionsPerUserPerDay,
 	}
 
 	if err := s.initSchema(isMemory); err != nil {
@@ -148,6 +214,14 @@ func (s *SQLiteStore) SetLimits(maxSegmentsPerVideo, maxSubmissionsPerIPPerDay i
 	defer s.writeMu.Unlock()
 	s.maxSegmentsPerVideo = maxSegmentsPerVideo
 	s.maxSubmissionsPerIPPerDay = maxSubmissionsPerIPPerDay
+}
+
+// SetGlobalDailyLimits customizes daily per-IP and per-user submission caps across all videos.
+func (s *SQLiteStore) SetGlobalDailyLimits(maxPerIPTotalPerDay, maxPerUserPerDay int) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.maxSubmissionsPerIPTotalPerDay = maxPerIPTotalPerDay
+	s.maxSubmissionsPerUserPerDay = maxPerUserPerDay
 }
 
 func buildFileDSN(absPath string, readOnly bool) string {
@@ -200,6 +274,8 @@ func (s *SQLiteStore) initSchema(isMemory bool) error {
 			duration REAL NOT NULL DEFAULT 0,
 			source TEXT NOT NULL DEFAULT 'node',
 			note TEXT NOT NULL DEFAULT '',
+			submitter_hash TEXT NOT NULL DEFAULT '',
+			ip_hash TEXT NOT NULL DEFAULT '',
 			updated_at INTEGER NOT NULL
 		);
 
@@ -243,6 +319,7 @@ func (s *SQLiteStore) initSchema(isMemory bool) error {
 
 		CREATE TABLE IF NOT EXISTS submissions_log (
 			ip_hash TEXT NOT NULL,
+			user_hash TEXT NOT NULL DEFAULT '',
 			video_id TEXT NOT NULL,
 			submitted_at INTEGER NOT NULL
 		);
@@ -253,9 +330,16 @@ func (s *SQLiteStore) initSchema(isMemory bool) error {
 	if _, err := s.writeDB.Exec(ddl); err != nil {
 		return fmt.Errorf("initialize sqlite schema: %w", err)
 	}
-	// Backwards-compatible migration for existing SQLite files created before owner_hash existed
+	// Backwards-compatible migrations for existing SQLite files
 	_, _ = s.writeDB.Exec(`ALTER TABLE usernames ADD COLUMN owner_hash TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.writeDB.Exec(`CREATE INDEX IF NOT EXISTS idx_usernames_owner_hash ON usernames(owner_hash)`)
+	_, _ = s.writeDB.Exec(`ALTER TABLE segments ADD COLUMN submitter_hash TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.writeDB.Exec(`ALTER TABLE segments ADD COLUMN ip_hash TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.writeDB.Exec(`CREATE INDEX IF NOT EXISTS idx_segments_submitter_hash ON segments(submitter_hash)`)
+	_, _ = s.writeDB.Exec(`CREATE INDEX IF NOT EXISTS idx_segments_ip_hash ON segments(ip_hash)`)
+	_, _ = s.writeDB.Exec(`ALTER TABLE submissions_log ADD COLUMN user_hash TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.writeDB.Exec(`CREATE INDEX IF NOT EXISTS idx_submissions_log_ip_time ON submissions_log(ip_hash, submitted_at)`)
+	_, _ = s.writeDB.Exec(`CREATE INDEX IF NOT EXISTS idx_submissions_log_user_time ON submissions_log(user_hash, submitted_at)`)
 	return nil
 }
 
@@ -335,14 +419,14 @@ func scanSegment(sc rowScanner) (segment.Segment, error) {
 }
 
 // ShadowBan records a silent shadow-ban for an IP address and/or userID.
-// When hideExisting is true, community-submitted segments previously upvoted by that IP are hidden.
+// When hideExisting is true, unlocked community-submitted segments attributed to that IP or userID are hidden.
 func (s *SQLiteStore) ShadowBan(ctx context.Context, ip, userID, reason string, hideExisting bool) error {
 	cleanIP := strings.TrimSpace(ip)
 	cleanUser := strings.TrimSpace(userID)
 	if cleanIP == "" && cleanUser == "" {
 		return errors.New("ip or userID is required")
 	}
-	cleanReason := segment.TruncateRunes(strings.TrimSpace(reason), 160)
+	cleanReason := segment.SanitizeText(reason, 160)
 	now := time.Now().UnixMilli()
 
 	s.writeMu.Lock()
@@ -370,8 +454,8 @@ func (s *SQLiteStore) ShadowBan(ctx context.Context, ip, userID, reason string, 
 				SET hidden = 1, updated_at = ?
 				WHERE source IN ('go-node', 'node', 'cf-node')
 				  AND locked = 0
-				  AND id IN (SELECT segment_id FROM votes WHERE voter_hash = ? AND delta > 0)
-			`, now, voterHash); err != nil {
+				  AND (ip_hash = ? OR id IN (SELECT segment_id FROM votes WHERE voter_hash = ? AND delta > 0))
+			`, now, ipHash, voterHash); err != nil {
 				return fmt.Errorf("hide existing segments for banned ip: %w", err)
 			}
 		}
@@ -385,6 +469,17 @@ func (s *SQLiteStore) ShadowBan(ctx context.Context, ip, userID, reason string, 
 			ON CONFLICT(user_hash) DO UPDATE SET reason = excluded.reason, banned_at = excluded.banned_at
 		`, userHash, cleanReason, now); err != nil {
 			return fmt.Errorf("insert shadow_banned_users: %w", err)
+		}
+		if hideExisting {
+			if _, err := tx.ExecContext(ctx, `
+				UPDATE segments
+				SET hidden = 1, updated_at = ?
+				WHERE source IN ('go-node', 'node', 'cf-node')
+				  AND locked = 0
+				  AND submitter_hash = ?
+			`, now, userHash); err != nil {
+				return fmt.Errorf("hide existing segments for banned user: %w", err)
+			}
 		}
 	}
 
@@ -638,6 +733,10 @@ func (s *SQLiteStore) AddSegment(ctx context.Context, in segment.Input, voterIP,
 
 	voterHash := s.HashVoter(voterIP)
 	ipHash := s.HashIP(voterIP)
+	submitterHash := ""
+	if strings.TrimSpace(userID) != "" {
+		submitterHash = s.HashUser(userID)
+	}
 	hashPrefix := segment.HashPrefix(seg.RawVideoID)
 
 	s.writeMu.Lock()
@@ -677,7 +776,7 @@ func (s *SQLiteStore) AddSegment(ctx context.Context, in segment.Input, voterIP,
 		return segment.Segment{}, false, fmt.Errorf("lookup existing segment: %w", err)
 	}
 
-	// Enforce per-video active segment cap and 24h per-IP/per-video submission cap.
+	// Enforce per-video active segment cap and 24h per-IP/per-user submission caps.
 	if !banned {
 		if s.maxSegmentsPerVideo > 0 {
 			var activeCount int
@@ -692,8 +791,8 @@ func (s *SQLiteStore) AddSegment(ctx context.Context, in segment.Input, voterIP,
 			}
 		}
 
+		cutoff := time.Now().UnixMilli() - submissionLogRetentionMillis
 		if s.maxSubmissionsPerIPPerDay > 0 {
-			cutoff := time.Now().UnixMilli() - submissionLogRetentionMillis
 			var recentCount int
 			if err := tx.QueryRowContext(ctx, `
 				SELECT COUNT(*) FROM submissions_log
@@ -702,6 +801,32 @@ func (s *SQLiteStore) AddSegment(ctx context.Context, in segment.Input, voterIP,
 				return segment.Segment{}, false, fmt.Errorf("count ip video submissions: %w", err)
 			}
 			if recentCount >= s.maxSubmissionsPerIPPerDay {
+				return segment.Segment{}, false, ErrSubmissionRateLimited
+			}
+		}
+
+		if s.maxSubmissionsPerIPTotalPerDay > 0 {
+			var recentIPTotal int
+			if err := tx.QueryRowContext(ctx, `
+				SELECT COUNT(*) FROM submissions_log
+				WHERE ip_hash = ? AND submitted_at > ?
+			`, ipHash, cutoff).Scan(&recentIPTotal); err != nil {
+				return segment.Segment{}, false, fmt.Errorf("count ip daily submissions: %w", err)
+			}
+			if recentIPTotal >= s.maxSubmissionsPerIPTotalPerDay {
+				return segment.Segment{}, false, ErrSubmissionRateLimited
+			}
+		}
+
+		if submitterHash != "" && s.maxSubmissionsPerUserPerDay > 0 {
+			var recentUserTotal int
+			if err := tx.QueryRowContext(ctx, `
+				SELECT COUNT(*) FROM submissions_log
+				WHERE user_hash = ? AND submitted_at > ?
+			`, submitterHash, cutoff).Scan(&recentUserTotal); err != nil {
+				return segment.Segment{}, false, fmt.Errorf("count user daily submissions: %w", err)
+			}
+			if recentUserTotal >= s.maxSubmissionsPerUserPerDay {
 				return segment.Segment{}, false, ErrSubmissionRateLimited
 			}
 		}
@@ -718,8 +843,8 @@ func (s *SQLiteStore) AddSegment(ctx context.Context, in segment.Input, voterIP,
 		INSERT INTO segments (
 			id, video_id, raw_video_id, cid, hash_prefix,
 			start_time, end_time, category, action_type,
-			votes, locked, hidden, views, duration, source, note, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			votes, locked, hidden, views, duration, source, note, submitter_hash, ip_hash, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
 		seg.ID,
 		seg.VideoID,
@@ -737,6 +862,8 @@ func (s *SQLiteStore) AddSegment(ctx context.Context, in segment.Input, voterIP,
 		seg.VideoDuration,
 		seg.Source,
 		seg.Note,
+		submitterHash,
+		ipHash,
 		seg.UpdatedAt,
 	)
 	if err != nil {
@@ -754,8 +881,8 @@ func (s *SQLiteStore) AddSegment(ctx context.Context, in segment.Input, voterIP,
 
 		now := time.Now().UnixMilli()
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO submissions_log (ip_hash, video_id, submitted_at) VALUES (?, ?, ?)
-		`, ipHash, seg.VideoID, now); err != nil {
+			INSERT INTO submissions_log (ip_hash, user_hash, video_id, submitted_at) VALUES (?, ?, ?, ?)
+		`, ipHash, submitterHash, seg.VideoID, now); err != nil {
 			return segment.Segment{}, false, fmt.Errorf("record submission log: %w", err)
 		}
 		_, _ = tx.ExecContext(ctx, `DELETE FROM submissions_log WHERE submitted_at <= ?`, now-submissionLogRetentionMillis)
@@ -1053,7 +1180,7 @@ func (s *SQLiteStore) SetUsername(ctx context.Context, userIdentity, username st
 
 // SetUsernameWithPublicID binds a sanitized display pseudonym to publicUserID (or hashed userID) with owner verification.
 func (s *SQLiteStore) SetUsernameWithPublicID(ctx context.Context, userIdentity, publicUserID, username string) (string, error) {
-	clean := segment.TruncateRunes(strings.TrimSpace(username), 64)
+	clean := segment.SanitizeText(username, 64)
 	trimmedUser := strings.TrimSpace(userIdentity)
 	trimmedPub := strings.TrimSpace(publicUserID)
 	if clean == "" {
@@ -1236,3 +1363,126 @@ func cloneStats(in Stats) Stats {
 		Meta:           meta,
 	}
 }
+
+// Audit returns an operator-focused slop-detection report with one-way hashed identifiers only.
+func (s *SQLiteStore) Audit(ctx context.Context, limit int) (AuditReport, error) {
+	if limit <= 0 {
+		limit = 25
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	report := AuditReport{
+		OK:             true,
+		AuditedAt:      time.Now().UTC().Format(time.RFC3339Nano),
+		ActiveUsers:    []AuditUser{},
+		ActiveVoters:   []AuditVoter{},
+		RecentSegments: []AuditSegment{},
+	}
+
+	if err := s.readDB.QueryRowContext(ctx, `
+		SELECT
+			(SELECT COUNT(*) FROM segments),
+			(SELECT COUNT(*) FROM segments WHERE hidden = 0 AND votes > -2),
+			(SELECT COUNT(*) FROM segments WHERE hidden != 0),
+			(SELECT COUNT(*) FROM segments WHERE votes <= -2),
+			(SELECT COUNT(*) FROM segments WHERE locked != 0),
+			(SELECT COUNT(*) FROM votes),
+			(SELECT COUNT(DISTINCT voter_hash) FROM votes),
+			(SELECT COUNT(*) FROM usernames),
+			(SELECT COUNT(*) FROM shadow_banned_ips),
+			(SELECT COUNT(*) FROM shadow_banned_users)
+	`).Scan(
+		&report.Counts.TotalSegments,
+		&report.Counts.ActiveSegments,
+		&report.Counts.HiddenSegments,
+		&report.Counts.DownvotedSegments,
+		&report.Counts.LockedSegments,
+		&report.Counts.TotalVotes,
+		&report.Counts.UniqueVoters,
+		&report.Counts.TotalUsernames,
+		&report.Counts.ShadowBannedIPs,
+		&report.Counts.ShadowBannedUsers,
+	); err != nil {
+		return AuditReport{}, fmt.Errorf("audit counts: %w", err)
+	}
+
+	userRows, err := s.readDB.QueryContext(ctx, `
+		SELECT
+			u.user_hash,
+			u.owner_hash,
+			u.username,
+			u.updated_at,
+			(SELECT COUNT(*) FROM segments seg WHERE seg.submitter_hash != '' AND (seg.submitter_hash = u.owner_hash OR seg.submitter_hash = u.user_hash)) AS submitted_count,
+			(SELECT COUNT(*) FROM segments seg WHERE seg.submitter_hash != '' AND (seg.submitter_hash = u.owner_hash OR seg.submitter_hash = u.user_hash) AND seg.hidden = 0 AND seg.votes > -2) AS active_count
+		FROM usernames u
+		ORDER BY u.updated_at DESC
+		LIMIT ?
+	`, limit)
+	if err != nil {
+		return AuditReport{}, fmt.Errorf("audit users: %w", err)
+	}
+	defer userRows.Close()
+	for userRows.Next() {
+		var u AuditUser
+		if err := userRows.Scan(&u.PublicUserID, &u.OwnerHash, &u.Username, &u.UpdatedAt, &u.SubmittedSegments, &u.ActiveSubmittedSegments); err != nil {
+			return AuditReport{}, fmt.Errorf("scan audit user: %w", err)
+		}
+		report.ActiveUsers = append(report.ActiveUsers, u)
+	}
+	if err := userRows.Err(); err != nil {
+		return AuditReport{}, fmt.Errorf("iterate audit users: %w", err)
+	}
+
+	voterRows, err := s.readDB.QueryContext(ctx, `
+		SELECT voter_hash, COUNT(*) AS vote_count, SUM(delta) AS net_delta
+		FROM votes
+		GROUP BY voter_hash
+		ORDER BY vote_count DESC
+		LIMIT ?
+	`, limit)
+	if err != nil {
+		return AuditReport{}, fmt.Errorf("audit voters: %w", err)
+	}
+	defer voterRows.Close()
+	for voterRows.Next() {
+		var v AuditVoter
+		if err := voterRows.Scan(&v.VoterHash, &v.VoteCount, &v.NetDelta); err != nil {
+			return AuditReport{}, fmt.Errorf("scan audit voter: %w", err)
+		}
+		report.ActiveVoters = append(report.ActiveVoters, v)
+	}
+	if err := voterRows.Err(); err != nil {
+		return AuditReport{}, fmt.Errorf("iterate audit voters: %w", err)
+	}
+
+	segRows, err := s.readDB.QueryContext(ctx, `
+		SELECT id, video_id, cid, start_time, end_time, category, action_type,
+		       votes, locked, hidden, note, submitter_hash, ip_hash, updated_at
+		FROM segments
+		ORDER BY updated_at DESC
+		LIMIT ?
+	`, limit)
+	if err != nil {
+		return AuditReport{}, fmt.Errorf("audit segments: %w", err)
+	}
+	defer segRows.Close()
+	for segRows.Next() {
+		var seg AuditSegment
+		if err := segRows.Scan(
+			&seg.ID, &seg.VideoID, &seg.CID, &seg.Start, &seg.End, &seg.Category,
+			&seg.ActionType, &seg.Votes, &seg.Locked, &seg.Hidden, &seg.Note,
+			&seg.SubmitterHash, &seg.IPHash, &seg.UpdatedAt,
+		); err != nil {
+			return AuditReport{}, fmt.Errorf("scan audit segment: %w", err)
+		}
+		report.RecentSegments = append(report.RecentSegments, seg)
+	}
+	if err := segRows.Err(); err != nil {
+		return AuditReport{}, fmt.Errorf("iterate audit segments: %w", err)
+	}
+
+	return report, nil
+}
+

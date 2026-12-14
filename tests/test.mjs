@@ -164,6 +164,30 @@ test("SQLite federated server handles submit, canonical/raw/prefix query, vote s
 
     const afterDownvote = await fetch(`${base}/api/segments?videoId=bili%3ABV1ghost999`).then((r) => r.json());
     assert.equal(afterDownvote.segments.length, 0);
+
+    // Resurrection of heavily downvoted non-full segment is rejected with 403
+    const reviveResp = await fetch(`${base}/api/vote`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.0.0.9" },
+      body: JSON.stringify({ videoId: "bili:BV1ghost999", segmentId: segment.id, delta: 1 })
+    });
+    assert.equal(reviveResp.status, 403);
+
+    // Anti-slop rejections: invalid videoId, non-numeric cid, timestamp > 24h, span > 6h, exceeds videoDuration
+    for (const badPayload of [
+      { videoId: "not-a-valid-video", start: 10, end: 20, category: "sponsor" },
+      { videoId: "BV1ghost999", cid: "bad-cid", start: 10, end: 20, category: "sponsor" },
+      { videoId: "BV1ghost999", start: 90000, end: 90020, category: "sponsor" },
+      { videoId: "BV1ghost999", start: 10, end: 30000, category: "sponsor" },
+      { videoId: "BV1ghost999", start: 50, end: 120, videoDuration: 100, category: "sponsor" }
+    ]) {
+      const badResp = await fetch(`${base}/api/segments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": "10.0.0.5" },
+        body: JSON.stringify(badPayload)
+      });
+      assert.equal(badResp.status, 400);
+    }
   } finally {
     await new Promise((resolve) => server.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
